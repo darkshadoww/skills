@@ -13,6 +13,7 @@ I'm **Lalit Kundu** — co-founder of [Pelica Health](https://www.pelica.com) (Y
 | Skill | What it does | Path |
 | --- | --- | --- |
 | [`workflow-execution`](./skills/workflow-execution/SKILL.md) | Run long, multi-step, recurring, or browser-driven tasks without losing progress across compactions, crashes, or handoffs (`AGENTS.md` + bounded `STATE.md` + write-ahead `ledger.jsonl`). | [`skills/workflow-execution`](./skills/workflow-execution/) |
+| [`thread-watcher`](./skills/thread-watcher/SKILL.md) | Watch any live webpage chat thread (Teams, Slack, Discord, Intercom, LinkedIn, etc.) in near-realtime via a background Chrome tab, in-page `MutationObserver`, and local Python daemon with zero tab disruption. | [`skills/thread-watcher`](./skills/thread-watcher/) |
 
 ---
 

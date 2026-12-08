@@ -1,0 +1,11 @@
+{
+  "urlPattern": "https://app\\.slack\\.com/",
+  "titleSelector": "[data-qa='channel_name']",
+  "rootSelector": "[data-qa='message_pane']",
+  "itemSelector": "[data-qa='virtual-list-item']",
+  "idAttr": "data-item-key",
+  "authorSelector": "[data-qa='message_sender_name']",
+  "timeSelector": "time",
+  "bodySelector": "[data-qa='message-text']",
+  "imageSelector": "img"
+}
