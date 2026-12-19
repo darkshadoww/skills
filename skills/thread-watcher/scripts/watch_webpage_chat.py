@@ -37,6 +37,28 @@ PRESETS: dict[str, dict[str, str]] = {
         "bodySelector": '[data-tid="message-body"], [data-tid="messageBodyContent"], [id^="content-"]',
         "imageSelector": 'img[alt="image"], img[src^="blob:"]',
     },
+    "messenger": {
+        "urlPattern": r"https://(?:www\.)?(?:messenger\.com/|facebook\.com/messages/)",
+        "titleSelector": '[role="main"] h2, [role="main"] h1',
+        "rootSelector": '[role="log"][aria-label^="Messages in conversation"], [role="main"]',
+        "itemSelector": 'div[aria-label]:not([role])',
+        "idAttr": "aria-label",
+        "authorSelector": "h4",
+        "timeSelector": "time",
+        "bodySelector": "",
+        "imageSelector": 'img:not([src*="emoji.php"])',
+    },
+    "instagram": {
+        "urlPattern": r"https://(?:www\.)?instagram\.com/direct/",
+        "titleSelector": '[aria-label^="Open the profile page"] h2',
+        "rootSelector": '[role="main"]',
+        "itemSelector": '[role="group"]:has([aria-roledescription="message"])',
+        "idAttr": "data-message-id",
+        "authorSelector": 'a[aria-label^="Open the profile page of "]',
+        "timeSelector": "time",
+        "bodySelector": '[aria-roledescription="message"]',
+        "imageSelector": "img, video",
+    },
     "generic": {
         "urlPattern": r"https?://",
         "titleSelector": "h1, h2, [role='heading']",
@@ -107,16 +129,16 @@ def build_install_and_drain_js(
       for (const el of document.querySelectorAll(cfg.itemSelector)) {{
         const idAttr = cfg.idAttr || 'data-mid';
         const id = el.getAttribute(idAttr) || el.id || el.querySelector('[' + idAttr + ']')?.getAttribute(idAttr) || null;
-        const explicitAuthor = cfg.authorSelector ? (el.querySelector(cfg.authorSelector)?.innerText?.trim() || null) : null;
+        const explicitAuthor = cfg.authorSelector ? ((el.querySelector(cfg.authorSelector)?.innerText?.trim() || el.querySelector(cfg.authorSelector)?.getAttribute('aria-label')?.replace(/^Open the profile page of\\s*/i, '').trim()) || null) : null;
         const timeEl = cfg.timeSelector ? el.querySelector(cfg.timeSelector) : null;
         const time = timeEl?.getAttribute('datetime') || timeEl?.innerText?.trim() || null;
         const bodyEl = cfg.bodySelector ? el.querySelector(cfg.bodySelector) : null;
-        const body = (bodyEl ? bodyEl.innerText : el.innerText || '').trim();
-        const isSystem = !explicitAuthor && !timeEl && !bodyEl;
+        const body = ((bodyEl ? bodyEl.innerText : el.innerText) || el.getAttribute('aria-label') || '').trim();
+        const isSystem = !explicitAuthor && !timeEl && !bodyEl && !id;
         if (explicitAuthor) lastAuthor = explicitAuthor;
         else if (isSystem) lastAuthor = null;
         const author = explicitAuthor || (!isSystem ? lastAuthor : null);
-        const key = id || (author && body ? (author + '|' + (time || '') + '|' + body.slice(0, 120)) : null);
+        const key = id || (body ? ((author || '') + '|' + (time || '') + '|' + body.slice(0, 120)) : null);
         if (key && !state.seenDomIds.has(key)) {{
           state.seenDomIds.add(key);
           const hasImage = cfg.imageSelector ? !!el.querySelector(cfg.imageSelector) : false;
@@ -190,8 +212,15 @@ def load_seen_ids(cursor_path: Path | None) -> set[str]:
         return set()
 
 
-def format_notification_text(msgs: list[dict], label: str, forward_to: str | None, cursor_path: Path | None) -> str:
-    lines = [f"[REALTIME] New {label} message(s) detected by live DOM watcher:"]
+def format_notification_text(
+    msgs: list[dict],
+    label: str,
+    forward_to: str | None,
+    cursor_path: Path | None,
+    is_digest: bool = False,
+) -> str:
+    prefix = f"[DIGEST] {len(msgs)} {label} message(s) batched:" if is_digest else f"[REALTIME] New {label} message(s) detected by live DOM watcher:"
+    lines = [prefix]
     for m in msgs:
         img_note = " [has inline image]" if m.get("hasImage") else ""
         lines.append(f"- id={m.get('id')} | sender={m.get('author')} | time={m.get('time')}{img_note}\n  {m.get('body')}")
@@ -204,16 +233,34 @@ def format_notification_text(msgs: list[dict], label: str, forward_to: str | Non
     return "\n".join(lines)
 
 
-def dispatch_notification(args: argparse.Namespace, msgs: list[dict]) -> None:
+def should_flush_digest(
+    pending: list[dict],
+    now: float,
+    last_activity_at: float | None,
+    first_buffered_at: float | None,
+    debounce_seconds: int,
+    max_wait_seconds: int,
+) -> bool:
+    """Return True when a buffered digest batch should be dispatched."""
+    if not pending or last_activity_at is None or first_buffered_at is None:
+        return False
+    if now - last_activity_at >= debounce_seconds:
+        return True
+    if max_wait_seconds > 0 and now - first_buffered_at >= max_wait_seconds:
+        return True
+    return False
+
+
+def dispatch_notification(args: argparse.Namespace, msgs: list[dict], is_digest: bool = False) -> None:
     if args.dry_run:
-        print(json.dumps({"dryRun": True, "count": len(msgs), "messages": msgs}, indent=2), flush=True)
+        print(json.dumps({"dryRun": True, "digest": is_digest, "count": len(msgs), "messages": msgs}, indent=2), flush=True)
         return
     if args.agent == "agy":
         if not args.thread_id:
             raise ValueError("--thread-id is required when --agent agy")
         if not args.agy_send_script:
             raise ValueError("--agy-send-script (or THREAD_WATCHER_AGY_SEND_SCRIPT) is required when --agent agy")
-        text = format_notification_text(msgs, args.label, args.forward_to, args.cursor_file)
+        text = format_notification_text(msgs, args.label, args.forward_to, args.cursor_file, is_digest=is_digest)
         subprocess.run(
             [
                 sys.executable,
@@ -244,6 +291,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--cursor-file", type=Path, help="Path to cursor JSON containing seenIds.")
     p.add_argument("--mcp-url", default=DEFAULT_MCP_URL, help="Chrome DevTools MCP HTTP endpoint.")
     p.add_argument("--poll-seconds", type=int, default=10)
+    p.add_argument("--debounce-seconds", type=int, default=0, help="Buffer unseen messages until quiet for N seconds before sending a digest (0 = immediate).")
+    p.add_argument("--max-wait-seconds", type=int, default=0, help="Maximum seconds to buffer after the first unseen message before flushing digest (0 = uncapped).")
+    p.add_argument("--ignore-id-regex", help="Regex matched against message id/author to skip (e.g. ', You:' for self-sent bubbles).")
     p.add_argument("--agent", choices=["custom", "agy"], default="custom")
     p.add_argument("--thread-id", help="Target agent thread ID (required for --agent agy).")
     p.add_argument("--forward-to", help="Optional owning thread ID to mention in wake message.")
@@ -280,11 +330,19 @@ def main() -> int:
     )
 
     notified_ids: set[str] = set()
+    pending: list[dict] = []
+    first_buffered_at: float | None = None
+    last_activity_at: float | None = None
+    ignore_re = re.compile(args.ignore_id_regex) if args.ignore_id_regex else None
     req_id = 1
     if not args.once:
-        print(f"Starting thread-watcher ({args.label}, poll={args.poll_seconds}s, ns={ns})...", flush=True)
+        print(
+            f"Starting thread-watcher ({args.label}, poll={args.poll_seconds}s, debounce={args.debounce_seconds}s, max_wait={args.max_wait_seconds}s, ns={ns})...",
+            flush=True,
+        )
 
     while True:
+        now = time.monotonic()
         try:
             page_id = find_page_id(args.mcp_url, req_id, cfg["urlPattern"], args.title_contains)
             req_id += 1
@@ -316,20 +374,44 @@ def main() -> int:
                     queued = payload.get("queued") or []
                     if queued:
                         seen = load_seen_ids(args.cursor_file)
-                        fresh = [
-                            q for q in queued
-                            if q.get("id") and q["id"] not in seen and q["id"] not in notified_ids
-                        ]
+                        fresh: list[dict] = []
+                        for q in queued:
+                            qid = q.get("id")
+                            if not qid or qid in seen or qid in notified_ids:
+                                continue
+                            notified_ids.add(qid)
+                            if ignore_re and (ignore_re.search(str(qid)) or ignore_re.search(str(q.get("author") or ""))):
+                                continue
+                            fresh.append(q)
                         if fresh:
-                            for q in fresh:
-                                notified_ids.add(q["id"])
-                            dispatch_notification(args, fresh)
+                            if args.debounce_seconds <= 0 or args.once:
+                                dispatch_notification(args, fresh, is_digest=False)
+                            else:
+                                pending.extend(fresh)
+                                if first_buffered_at is None:
+                                    first_buffered_at = now
+                                last_activity_at = now
             elif args.once:
                 print(json.dumps({"pageId": None, "error": "No matching tab found"}), flush=True)
         except Exception as e:
             print(f"Watcher error: {e}", file=sys.stderr, flush=True)
             if args.once:
                 return 1
+        if should_flush_digest(
+            pending,
+            time.monotonic(),
+            last_activity_at,
+            first_buffered_at,
+            args.debounce_seconds,
+            args.max_wait_seconds,
+        ):
+            try:
+                dispatch_notification(args, pending, is_digest=True)
+                pending = []
+                first_buffered_at = None
+                last_activity_at = None
+            except Exception as e:
+                print(f"Digest dispatch error: {e}", file=sys.stderr, flush=True)
         if args.once:
             return 0
         time.sleep(args.poll_seconds)

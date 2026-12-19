@@ -17,7 +17,7 @@ Watch any live webpage chat for new messages in near-realtime without disrupting
 2. **In-page `MutationObserver`**: Inject a lightweight observer into the tab that watches the message list DOM and appends unseen messages to `window.__tw[<namespace>].queue`.
 3. **Local Python daemon**: Run `scripts/watch_webpage_chat.py` in the background. Every `--poll-seconds` (default 10s), it calls a local Chrome DevTools MCP HTTP endpoint (default `http://127.0.0.1:9225/mcp`, override with `--mcp-url` or `THREAD_WATCHER_MCP_URL`) to ensure the observer is installed and drain the queue.
 4. **Deduplication**: Filter out IDs already recorded in the cursor JSON file (`seenIds` / `seenFallbacks`).
-5. **Agent wake-up / callback**: When fresh messages arrive, wake the target agent thread or pipe the message JSON to a custom command (`--notify-cmd`).
+5. **Agent wake-up / callback**: When fresh messages arrive, wake the target agent thread or pipe the message JSON to a custom command (`--notify-cmd`). Pass `--debounce-seconds` and `--max-wait-seconds` (for example, `180` and `240`) to batch bursts into a single `[DIGEST]` every 3–4 minutes instead of waking on every message.
 6. **Fallback / reinforcement timer**: Set a recurring fallback timer so the setup self-heals if the daemon exits, Chrome restarts, or the tab closes/reloads. Use a relaxed cadence — **once daily** (e.g. `0 9 * * *`) by default, or **3x/day** (e.g. `0 8,13,18 * * *`) for active, time-sensitive chats.
 
 This two-part bridge avoids browser Content Security Policy (CSP) blocks on `localhost` and keeps auth tokens out of browser page JavaScript.
@@ -34,16 +34,24 @@ All paths below are relative to this skill folder:
 
 ### Built-in Presets
 - `teams`: Microsoft Teams (`https://teams.cloud.microsoft/`)
+- `messenger`: Facebook Messenger (`https://www.messenger.com/`, open thread view)
+- `instagram`: Instagram Direct (`https://www.instagram.com/direct/t/...`, open thread view)
 - `generic`: Generic ARIA/semantic chat list (`[role="log"]`, `[role="listitem"]`)
 
 For any other web app (Slack, Discord, Intercom, LinkedIn, WhatsApp Web, etc.), copy `templates/selectors-slack.json`, customize the CSS selectors, and pass `--selectors-file <path.json>`.
+
+### Batching / Debouncing Digests
+For rapid back-and-forth chats (like Messenger or Instagram), batch incoming bursts into one digest instead of waking on every bubble:
+- `--debounce-seconds 180`: wait 3 minutes of quiet after the latest unseen message before dispatching.
+- `--max-wait-seconds 240`: flush no later than 4 minutes after the first unseen message in a continuous burst.
+- `--ignore-id-regex ", You:"`: skip self-sent bubbles (for Messenger) so only incoming replies trigger wakes.
 
 ### Health Check / One-Shot Test
 
 ```bash
 python3 scripts/watch_webpage_chat.py \
-  --preset teams \
-  --title-contains "Project Updates" \
+  --preset messenger \
+  --title-contains "<contact or group name>" \
   --cursor-file /path/to/cursor.json \
   --once --dry-run
 ```
